@@ -186,6 +186,30 @@ class TestParsers(unittest.TestCase):
         # Invalid
         self.assertIsNone(parse_remind_command("invalid command", simulated_now))
 
+    def test_parse_standalone_time(self):
+        from handlers.planner import parse_standalone_time
+        simulated_now = datetime(2026, 11, 30, 14, 20, tzinfo=TIMEZONE)
+
+        # Later today (16:30)
+        res = parse_standalone_time("16:30", simulated_now)
+        self.assertIsNotNone(res)
+        self.assertEqual(res[0], datetime(2026, 11, 30, 16, 30, tzinfo=TIMEZONE))
+
+        # Earlier today (10:10) -> rolls to tomorrow 10:10
+        res = parse_standalone_time("10:10", simulated_now)
+        self.assertIsNotNone(res)
+        self.assertEqual(res[0], datetime(2026, 12, 1, 10, 10, tzinfo=TIMEZONE))
+
+        # Relative 15m
+        res = parse_standalone_time("in 15m", simulated_now)
+        self.assertIsNotNone(res)
+        self.assertEqual(res[0], simulated_now + timedelta(minutes=15))
+
+        # Tomorrow specific
+        res = parse_standalone_time("tomorrow 10:10", simulated_now)
+        self.assertIsNotNone(res)
+        self.assertEqual(res[0], datetime(2026, 12, 1, 10, 10, tzinfo=TIMEZONE))
+
 
 class TestCalculationsAndReports(unittest.TestCase):
     def test_format_currency(self):

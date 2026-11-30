@@ -106,32 +106,71 @@ def get_morning_briefing_keyboard(today_tasks: list[dict[str, Any]]) -> InlineKe
     return builder.as_markup()
 
 
+def get_intake_choice_keyboard() -> InlineKeyboardMarkup:
+    """Prompt user to choose between Remind Me or Add to Planner for entered text."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="⏰ Remind Me", callback_data="intake:remind"),
+        InlineKeyboardButton(text="📅 Add to Planner", callback_data="intake:add"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="❌ Cancel", callback_data="intake:cancel"),
+    )
+    return builder.as_markup()
+
+
+def get_quick_reminder_keyboard() -> InlineKeyboardMarkup:
+    """Interactive quick options for scheduling a reminder."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="⏱️ In 15 min", callback_data="quick_remind:15m"),
+        InlineKeyboardButton(text="⏱️ In 30 min", callback_data="quick_remind:30m"),
+        InlineKeyboardButton(text="⏱️ In 1 hour", callback_data="quick_remind:1h"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="⏱️ In 2 hours", callback_data="quick_remind:2h"),
+        InlineKeyboardButton(text="🌆 Tonight 20:00", callback_data="quick_remind:tonight_20"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🌅 Tomorrow 09:00", callback_data="quick_remind:tomorrow_9"),
+        InlineKeyboardButton(text="❌ Cancel", callback_data="intake:cancel"),
+    )
+    return builder.as_markup()
+
+
 def get_planner_dashboard_keyboard(
     today_tasks: list[dict[str, Any]], tomorrow_tasks: list[dict[str, Any]]
 ) -> InlineKeyboardMarkup:
-    """Interactive keyboard for the main planner menu."""
+    """
+    Interactive keyboard for the main planner dashboard.
+    Uses numbered buttons so long task texts never get truncated on buttons.
+    """
     builder = InlineKeyboardBuilder()
 
-    # Show toggle buttons for up to 6 pending tasks today
-    pending_today = [t for t in today_tasks if t.get("is_completed", 0) == 0]
-    for task in pending_today[:6]:
-        tid = task["id"]
-        short_text = task["task_text"][:22]
-        builder.row(
-            InlineKeyboardButton(
-                text=f"✅ Done: {short_text}",
-                callback_data=f"done_task:{tid}",
+    # Quick toggle buttons for pending tasks today: [ ✅ #1 ] [ ✅ #2 ]
+    done_buttons: list[InlineKeyboardButton] = []
+    for idx, task in enumerate(today_tasks, start=1):
+        if task.get("is_completed", 0) == 0:
+            tid = task["id"]
+            done_buttons.append(
+                InlineKeyboardButton(
+                    text=f"✅ #{idx} Done",
+                    callback_data=f"done_task:{tid}",
+                )
             )
-        )
 
-    # Management buttons
+    # Place done buttons 2 per row
+    for i in range(0, len(done_buttons), 2):
+        builder.row(*done_buttons[i : i + 2])
+
+    # Core action buttons
     builder.row(
-        InlineKeyboardButton(text="➕ Add Today Task", callback_data="action:add_today"),
-        InlineKeyboardButton(text="➕ Add Tomorrow Task", callback_data="action:add_tomorrow"),
+        InlineKeyboardButton(text="➕ Add Task", callback_data="action:add_today"),
+        InlineKeyboardButton(text="⏰ Set Alert", callback_data="action:alert_menu"),
     )
     builder.row(
-        InlineKeyboardButton(text="⏰ Set Alert / Reminder", callback_data="action:alert_menu"),
-        InlineKeyboardButton(text="🗑️ Delete a Task", callback_data="action:delete_menu"),
+        InlineKeyboardButton(text="🗑️ Delete Task", callback_data="action:delete_menu"),
+        InlineKeyboardButton(text="🔮 Tomorrow's Plan", callback_data="action:add_tomorrow"),
     )
     builder.row(
         InlineKeyboardButton(text="🔄 Refresh", callback_data="refresh_planner"),
@@ -140,18 +179,21 @@ def get_planner_dashboard_keyboard(
 
 
 def get_task_alert_selection_keyboard(tasks: list[dict[str, Any]]) -> InlineKeyboardMarkup:
-    """Inline keyboard listing tasks to set an alert for."""
+    """Inline keyboard listing tasks to set an alert for, numbered cleanly."""
     builder = InlineKeyboardBuilder()
-    for task in tasks[:10]:
+    alert_buttons: list[InlineKeyboardButton] = []
+    for idx, task in enumerate(tasks, start=1):
         tid = task["id"]
-        short_text = task["task_text"][:24]
-        has_rem = "⏰ " if task.get("remind_at") else "🔔 "
-        builder.row(
+        has_rem = "⏰" if task.get("remind_at") else "🔔"
+        alert_buttons.append(
             InlineKeyboardButton(
-                text=f"{has_rem}{short_text}",
+                text=f"{has_rem} Set #{idx}",
                 callback_data=f"set_alert_task:{tid}",
             )
         )
+    for i in range(0, len(alert_buttons), 2):
+        builder.row(*alert_buttons[i : i + 2])
+
     builder.row(
         InlineKeyboardButton(text="🔙 Back to Planner", callback_data="refresh_planner")
     )
@@ -159,18 +201,21 @@ def get_task_alert_selection_keyboard(tasks: list[dict[str, Any]]) -> InlineKeyb
 
 
 def get_task_delete_keyboard(tasks: list[dict[str, Any]]) -> InlineKeyboardMarkup:
-    """Inline keyboard listing tasks available for deletion."""
+    """Inline keyboard listing tasks available for deletion, numbered cleanly."""
     builder = InlineKeyboardBuilder()
-    for task in tasks[:10]:
+    del_buttons: list[InlineKeyboardButton] = []
+    for idx, task in enumerate(tasks, start=1):
         tid = task["id"]
         status = "✅" if task.get("is_completed", 0) == 1 else "⬜"
-        short_text = task["task_text"][:25]
-        builder.row(
+        del_buttons.append(
             InlineKeyboardButton(
-                text=f"🗑️ {status} {short_text}",
+                text=f"🗑️ Delete #{idx} ({status})",
                 callback_data=f"del_task:{tid}",
             )
         )
+    for i in range(0, len(del_buttons), 2):
+        builder.row(*del_buttons[i : i + 2])
+
     builder.row(
         InlineKeyboardButton(text="🔙 Back to Planner", callback_data="refresh_planner")
     )

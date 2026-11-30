@@ -32,6 +32,8 @@ from keyboards import (
     get_task_delete_keyboard,
     get_task_alert_selection_keyboard,
     get_main_reply_keyboard,
+    get_intake_choice_keyboard,
+    get_quick_reminder_keyboard,
 )
 from scheduler import schedule_task_reminder, cancel_task_reminder
 
@@ -50,9 +52,118 @@ class PlannerStates(StatesGroup):
     waiting_for_single_today_task = State()
     waiting_for_single_tomorrow_task = State()
     waiting_for_task_alert_time = State()
+    waiting_for_intake_choice = State()
+    waiting_for_intake_remind_time = State()
 
 
 MAIN_MENU_BUTTONS = {"💸 Expenses", "📅 My Planner", "➕ Quick Todo", "📊 Today's Summary"}
+PENDING_INTAKE_TEXTS: dict[int, str] = {}
+
+
+def parse_standalone_time(text: str, now: datetime) -> tuple[datetime, str] | None:
+    """
+    Parses natural user-entered time into an exact Asia/Tashkent datetime:
+      - '18:30', '18.30', '10:10', '9:15', '09:00'
+      - '10:10 am', '10:10am', '6:00 pm', '6pm'
+      - 'in 15m', '15m', 'in 30 min', '1h', '2h'
+      - 'tomorrow 10:10', 'tomorrow 18:00'
+      - '2026-11-30 18:00'
+    Returns (target_datetime, human_description) or None.
+    """
+    cleaned = text.strip().lower()
+    if not cleaned:
+        return None
+
+    # 1. Relative duration: in 15m, 30 min, 1h, 2 hours
+    m_rel = re.match(
+        r"^(?:in\s+)?(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)$",
+        cleaned,
+    )
+    if m_rel:
+        val_str, unit = m_rel.groups()
+        val_f = float(val_str)
+        if unit.startswith("m"):
+            dt = now + timedelta(minutes=val_f)
+            return dt, f"in {int(val_f)} min"
+        else:
+            dt = now + timedelta(hours=val_f)
+            return dt, f"in {val_f:g} hr"
+
+    # Compound relative: 1h30m, 1h 30m
+    m_comp = re.match(r"^(?:in\s+)?(\d+)\s*h\s*(\d+)\s*m?$", cleaned)
+    if m_comp:
+        h_val, m_val = m_comp.groups()
+        dt = now + timedelta(hours=int(h_val), minutes=int(m_val))
+        return dt, f"in {h_val}h {m_val}m"
+
+    # 2. Tomorrow specific time: 'tomorrow 10:10', 'tomorrow 18:30'
+    m_tom = re.match(r"^tomorrow\s+(\d{1,2})[:.](\d{2})\s*(am|pm)?$", cleaned)
+    if m_tom:
+        h_str, m_str, meridiem = m_tom.groups()
+        hour, minute = int(h_str), int(m_str)
+        if meridiem == "pm" and hour < 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            target_date = (now + timedelta(days=1)).date()
+            dt = datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=TIMEZONE)
+            return dt, f"tomorrow at {dt.strftime('%H:%M')}"
+
+    # 3. Standard clock time today: '18:30', '18.30', '10:10', '10:10 am', '6pm'
+    m_time = re.match(r"^(\d{1,2})[:.](\d{2})\s*(am|pm)?$", cleaned)
+    if m_time:
+        h_str, m_str, meridiem = m_time.groups()
+        hour, minute = int(h_str), int(m_str)
+        if meridiem == "pm" and hour < 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            dt = datetime(now.year, now.month, now.day, hour, minute, tzinfo=TIMEZONE)
+            if dt <= now:
+                # Specified time has already passed today, so schedule for tomorrow
+                dt += timedelta(days=1)
+                return dt, f"tomorrow at {dt.strftime('%H:%M')} (since {h_str}:{m_str} passed for today)"
+            diff = dt - now
+            hrs, rem = divmod(int(diff.total_seconds()), 3600)
+            mins = rem // 60
+            if hrs > 0:
+                diff_desc = f"today in {hrs}h {mins}m"
+            else:
+                diff_desc = f"today in {mins}m"
+            return dt, diff_desc
+
+    # 4. Simple single hour with meridiem: '5pm', '5 pm', '9am'
+    m_single = re.match(r"^(\d{1,2})\s*(am|pm)$", cleaned)
+    if m_single:
+        h_str, meridiem = m_single.groups()
+        hour = int(h_str)
+        if meridiem == "pm" and hour < 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23:
+            dt = datetime(now.year, now.month, now.day, hour, 0, tzinfo=TIMEZONE)
+            if dt <= now:
+                dt += timedelta(days=1)
+                return dt, f"tomorrow at {dt.strftime('%H:%M')} (passed for today)"
+            diff = dt - now
+            hrs, rem = divmod(int(diff.total_seconds()), 3600)
+            mins = rem // 60
+            return dt, f"today in {hrs}h {mins}m"
+
+    # 5. Full date and time: '2026-11-30 18:30'
+    m_full = re.match(r"^(\d{4}-\d{2}-\d{2})\s+(\d{1,2})[:.](\d{2})$", cleaned)
+    if m_full:
+        d_str, h_str, m_str = m_full.groups()
+        try:
+            dt = datetime.strptime(f"{d_str} {h_str}:{m_str}", "%Y-%m-%d %H:%M").replace(tzinfo=TIMEZONE)
+            return dt, f"at {dt.strftime('%Y-%m-%d %H:%M')}"
+        except ValueError:
+            return None
+
+    return None
 
 PLANNER_QUERIES = {
     "plan", "my plan", "planner", "my planner",
@@ -211,17 +322,21 @@ async def build_planner_dashboard_message(user_id: int, db: Database) -> tuple[s
 
     lines = [
         "📅 <b>My Daily Planner Dashboard</b>",
-        f"🕒 <i>Current Time: {now.strftime('%H:%M')} (Asia/Tashkent)</i>\n",
+        f"🕒 <i>Current Tashkent Time: <b>{now.strftime('%H:%M')}</b> (Asia/Tashkent UTC+5)</i>\n",
         f"📋 <b>Today's Tasks ({today_str}):</b>",
     ]
 
     if not today_tasks:
-        lines.append("<i>• No tasks scheduled for today.</i>")
+        lines.append("<i>• No tasks scheduled for today. Type anything to add!</i>")
     else:
-        for t in today_tasks:
-            icon = "✅" if t["is_completed"] == 1 else "⬜"
+        for idx, t in enumerate(today_tasks, start=1):
+            icon = "✅" if t.get("is_completed", 0) == 1 else "⬜"
             rem_str = f" [⏰ {t['remind_at'][11:16]}]" if t.get("remind_at") else ""
-            lines.append(f"{icon} {t['task_text']}{rem_str}")
+            task_text = t["task_text"]
+            if t.get("is_completed", 0) == 1:
+                lines.append(f"<b>{idx}.</b> {icon} <s>{task_text}</s>{rem_str}")
+            else:
+                lines.append(f"<b>{idx}.</b> {icon} <b>{task_text}</b>{rem_str}")
 
     lines.append(f"\n🔮 <b>Tomorrow's Tasks ({tomorrow_str}):</b>")
     if not tomorrow_tasks:
@@ -668,14 +783,17 @@ async def handle_done_task(callback: CallbackQuery, db: Database) -> None:
     await db.mark_task_completed(task_id, user_id)
     await callback.answer("Task marked as Done! 🎉")
 
-    done_msg = f"✅ <b>Completed:</b> <s>{task['task_text']}</s>"
     if callback.message:
-        # If in an alert or briefing, update text or reply markup
         try:
-            await callback.message.edit_text(done_msg, parse_mode="HTML")
+            # Refresh planner dashboard in place so the full list updates immediately
+            text, keyboard = await build_planner_dashboard_message(user_id, db)
+            await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
         except Exception:
-            # If cannot edit original (e.g. from dashboard keyboard), refresh dashboard
-            pass
+            try:
+                done_msg = f"✅ <b>Completed:</b> <s>{task['task_text']}</s>"
+                await callback.message.edit_text(done_msg, parse_mode="HTML")
+            except Exception:
+                pass
 
 
 @router.callback_query(F.data.startswith("snooze_task:"))
@@ -1015,3 +1133,275 @@ async def receive_task_alert_time(
     # Show updated dashboard
     text, keyboard = await build_planner_dashboard_message(user_id, db)
     await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+# =============================================================================
+# Smart Natural Text Intake: Remind vs Add to Planner
+# =============================================================================
+
+@router.message(
+    StateFilter(None),
+    F.text.func(lambda t: t and not t.startswith("/") and t not in MAIN_MENU_BUTTONS and not is_natural_todo_add(t))
+)
+async def handle_free_text_intake(message: Message, state: FSMContext) -> None:
+    """
+    Intelligently catches user thoughts and asks whether to set a reminder or add to planner.
+    Avoids boring unrecognized messages and makes daily task management effortless.
+    """
+    text = (message.text or "").strip()
+    user_id = message.from_user.id
+
+    await state.set_state(PlannerStates.waiting_for_intake_choice)
+    await state.update_data(intake_task_text=text)
+    PENDING_INTAKE_TEXTS[user_id] = text
+
+    now = get_now()
+    now_str = now.strftime("%H:%M")
+
+    prompt = (
+        f"📝 <b>Task:</b>\n"
+        f"<b>\"{text}\"</b>\n\n"
+        f"🕒 <i>Current Tashkent Time: <b>{now_str}</b> (UTC+5)</i>\n\n"
+        f"What would you like to do with this?"
+    )
+    await message.answer(prompt, reply_markup=get_intake_choice_keyboard(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "intake:add")
+async def handle_intake_add_to_planner(
+    callback: CallbackQuery,
+    state: FSMContext,
+    db: Database,
+) -> None:
+    """Add entered text directly to today's planner and show full big task list."""
+    user_id = callback.from_user.id
+    data = await state.get_data()
+    task_text = data.get("intake_task_text") or PENDING_INTAKE_TEXTS.get(user_id)
+    await state.clear()
+    PENDING_INTAKE_TEXTS.pop(user_id, None)
+
+    if not task_text:
+        await callback.answer("No task text found.", show_alert=True)
+        return
+
+    today_str = get_today_str()
+    await db.add_task(
+        user_id=user_id,
+        task_text=task_text,
+        target_date=today_str,
+        remind_at=None,
+    )
+    await callback.answer("Added to Today's Planner! 📅")
+
+    text, keyboard = await build_planner_dashboard_message(user_id, db)
+    header = f"✅ <b>Added to your Planner!</b>\n\n📌 <b>{task_text}</b>\n\n"
+    if callback.message:
+        try:
+            await callback.message.edit_text(header + text, reply_markup=keyboard, parse_mode="HTML")
+        except Exception:
+            await callback.message.answer(header + text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.callback_query(F.data == "intake:remind")
+async def handle_intake_ask_reminder_time(
+    callback: CallbackQuery,
+    state: FSMContext,
+) -> None:
+    """Ask what time to remind the user, showing current Tashkent time and quick buttons."""
+    user_id = callback.from_user.id
+    data = await state.get_data()
+    task_text = data.get("intake_task_text") or PENDING_INTAKE_TEXTS.get(user_id)
+
+    if not task_text:
+        await callback.answer("No task text found.", show_alert=True)
+        return
+
+    await state.set_state(PlannerStates.waiting_for_intake_remind_time)
+    await state.update_data(intake_task_text=task_text)
+    PENDING_INTAKE_TEXTS[user_id] = task_text
+
+    now = get_now()
+    now_time = now.strftime("%H:%M")
+
+    prompt = (
+        f"⏰ <b>What time should I remind you?</b>\n"
+        f"🕒 <b>Current Tashkent Time:</b> <code>{now_time}</code> (Asia/Tashkent UTC+5)\n\n"
+        f"📌 <b>Task:</b>\n"
+        f"<b>\"{task_text}\"</b>\n\n"
+        f"<i>Tap a quick button below, or simply type any time:</i>\n"
+        f"• e.g. <code>16:30</code>, <code>20:00</code>, <code>10:10</code>, or <code>in 45m</code>"
+    )
+    if callback.message:
+        try:
+            await callback.message.edit_text(prompt, reply_markup=get_quick_reminder_keyboard(), parse_mode="HTML")
+        except Exception:
+            await callback.message.answer(prompt, reply_markup=get_quick_reminder_keyboard(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("quick_remind:"))
+async def handle_quick_remind_choice(
+    callback: CallbackQuery,
+    state: FSMContext,
+    db: Database,
+    scheduler: AsyncIOScheduler,
+) -> None:
+    """Handle one-tap quick reminder scheduling."""
+    choice = callback.data.split(":")[1]
+    user_id = callback.from_user.id
+    data = await state.get_data()
+    task_text = data.get("intake_task_text") or PENDING_INTAKE_TEXTS.get(user_id)
+    await state.clear()
+    PENDING_INTAKE_TEXTS.pop(user_id, None)
+
+    if not task_text:
+        await callback.answer("No task text found.", show_alert=True)
+        return
+
+    now = get_now()
+    if choice == "15m":
+        remind_dt = now + timedelta(minutes=15)
+        diff_str = "in 15 minutes"
+    elif choice == "30m":
+        remind_dt = now + timedelta(minutes=30)
+        diff_str = "in 30 minutes"
+    elif choice == "1h":
+        remind_dt = now + timedelta(hours=1)
+        diff_str = "in 1 hour"
+    elif choice == "2h":
+        remind_dt = now + timedelta(hours=2)
+        diff_str = "in 2 hours"
+    elif choice == "tonight_20":
+        t_20 = datetime.combine(now.date(), datetime.strptime("20:00", "%H:%M").time(), tzinfo=TIMEZONE)
+        if t_20 <= now:
+            remind_dt = t_20 + timedelta(days=1)
+            diff_str = "tomorrow at 20:00"
+        else:
+            remind_dt = t_20
+            diff_str = "tonight at 20:00"
+    elif choice == "tomorrow_9":
+        t_9 = datetime.combine((now + timedelta(days=1)).date(), datetime.strptime("09:00", "%H:%M").time(), tzinfo=TIMEZONE)
+        remind_dt = t_9
+        diff_str = "tomorrow at 09:00"
+    else:
+        remind_dt = now + timedelta(minutes=15)
+        diff_str = "in 15 minutes"
+
+    target_date = remind_dt.strftime("%Y-%m-%d")
+    remind_at_str = format_dt(remind_dt)
+
+    task_id = await db.add_task(
+        user_id=user_id,
+        task_text=task_text,
+        target_date=target_date,
+        remind_at=remind_at_str,
+    )
+    schedule_task_reminder(
+        scheduler=scheduler,
+        bot=callback.bot,
+        db=db,
+        task_id=task_id,
+        remind_dt=remind_dt,
+        admin_user_id=user_id,
+    )
+
+    await callback.answer("Reminder set! ⏰")
+    time_formatted = remind_dt.strftime("%Y-%m-%d %H:%M")
+    confirm_header = (
+        f"⏰ <b>Reminder Scheduled!</b>\n\n"
+        f"📌 <b>Task:</b> {task_text}\n"
+        f"🔔 <b>Alert Time:</b> <b>{time_formatted}</b> (Asia/Tashkent — {diff_str})\n"
+        f"🕒 <i>Current Tashkent Time: {now.strftime('%H:%M')}</i>\n\n"
+    )
+    text, keyboard = await build_planner_dashboard_message(user_id, db)
+    if callback.message:
+        try:
+            await callback.message.edit_text(confirm_header + text, reply_markup=keyboard, parse_mode="HTML")
+        except Exception:
+            await callback.message.answer(confirm_header + text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.message(PlannerStates.waiting_for_intake_remind_time, F.text)
+async def handle_intake_typed_time(
+    message: Message,
+    state: FSMContext,
+    db: Database,
+    scheduler: AsyncIOScheduler,
+) -> None:
+    """Handle custom typed reminder time (e.g. 18:30, 10:10, in 45m)."""
+    if await handle_button_breakout(message, state, db):
+        return
+
+    time_input = (message.text or "").strip()
+    if not time_input or time_input.startswith("/") or time_input in MAIN_MENU_BUTTONS:
+        return
+
+    user_id = message.from_user.id
+    data = await state.get_data()
+    task_text = data.get("intake_task_text") or PENDING_INTAKE_TEXTS.get(user_id)
+
+    if not task_text:
+        await state.clear()
+        await message.answer("⚠️ No active task found. Please send your task text again.")
+        return
+
+    now = get_now()
+    parsed = parse_standalone_time(time_input, now)
+    if not parsed:
+        await message.answer(
+            f"⚠️ <b>Could not recognize that time.</b>\n\n"
+            f"🕒 Current Tashkent Time: <b>{now.strftime('%H:%M')}</b> (Asia/Tashkent)\n"
+            f"Please enter a time like:\n"
+            f"• <code>18:30</code> or <code>20:00</code>\n"
+            f"• <code>10:10</code> or <code>10:10 am</code>\n"
+            f"• <code>in 30m</code> or <code>in 2h</code>\n"
+            f"• <code>tomorrow 10:00</code>\n\n"
+            f"Or send /cancel to exit.",
+            parse_mode="HTML",
+        )
+        return
+
+    remind_dt, diff_desc = parsed
+    target_date = remind_dt.strftime("%Y-%m-%d")
+    remind_at_str = format_dt(remind_dt)
+
+    task_id = await db.add_task(
+        user_id=user_id,
+        task_text=task_text,
+        target_date=target_date,
+        remind_at=remind_at_str,
+    )
+    schedule_task_reminder(
+        scheduler=scheduler,
+        bot=message.bot,
+        db=db,
+        task_id=task_id,
+        remind_dt=remind_dt,
+        admin_user_id=user_id,
+    )
+
+    await state.clear()
+    PENDING_INTAKE_TEXTS.pop(user_id, None)
+
+    time_formatted = remind_dt.strftime("%Y-%m-%d %H:%M")
+    confirm_header = (
+        f"⏰ <b>Reminder Scheduled!</b>\n\n"
+        f"📌 <b>Task:</b> {task_text}\n"
+        f"🔔 <b>Alert Time:</b> <b>{time_formatted}</b> (Asia/Tashkent — {diff_desc})\n"
+        f"🕒 <i>Current Tashkent Time: {now.strftime('%H:%M')}</i>\n\n"
+    )
+    text, keyboard = await build_planner_dashboard_message(user_id, db)
+    await message.answer(confirm_header + text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.callback_query(F.data == "intake:cancel")
+async def handle_intake_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    """Cancel intake process."""
+    await state.clear()
+    PENDING_INTAKE_TEXTS.pop(callback.from_user.id, None)
+    if callback.message:
+        try:
+            await callback.message.edit_text("❌ <b>Action cancelled.</b>", parse_mode="HTML")
+        except Exception:
+            pass
+    await callback.answer("Cancelled.")

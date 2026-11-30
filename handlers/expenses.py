@@ -480,22 +480,3 @@ async def handle_natural_expense_logging(message: Message, db: Database) -> None
     keyboard = get_expense_undo_keyboard(expense_id)
 
     await message.answer(reply_text, reply_markup=keyboard, parse_mode="HTML")
-
-
-# =============================================================================
-# Fallback Handler: Only triggers if NO other command, button, or query matched!
-# =============================================================================
-
-@router.message(StateFilter(None), F.text)
-async def handle_unrecognized_text(message: Message) -> None:
-    """Fallback guidance when a sent message is not recognized."""
-    await message.answer(
-        "👋 <b>I'm online and listening!</b>\n\n"
-        "• 💸 <b>To log an expense:</b> Start with a number (e.g. <code>45000 lunch</code> or <code>12k taxi</code>)\n"
-        "• 📊 <b>To view spending:</b> Tap <b>💸 Expenses</b> or send <code>this month</code> / <code>/expenses</code>\n"
-        "• ⏰ <b>To set an alert:</b> <code>/alert 15m Check oven</code> or <code>/alert 18:30 Call client</code>\n"
-        "• 📅 <b>To manage tasks:</b> Send /plan or tap <b>📅 My Planner</b>\n"
-        "• 📖 Send /help for the complete command list.",
-        reply_markup=get_main_reply_keyboard(),
-        parse_mode="HTML",
-    )

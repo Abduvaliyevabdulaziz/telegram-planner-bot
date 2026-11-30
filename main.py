@@ -163,8 +163,8 @@ async def main() -> None:
 
     # 7. Register Routers in precedence order
     dp.include_router(common_router)
-    dp.include_router(planner_router)
     dp.include_router(expenses_router)
+    dp.include_router(planner_router)
 
     # 8. Run startup lifecycle
     await on_startup(bot, db, scheduler, cloud_sync)
@@ -223,6 +223,21 @@ async def main() -> None:
         site = web.TCPSite(runner, "0.0.0.0", http_port)
         await site.start()
         logger.info(f"Webhook HTTP server successfully listening on 0.0.0.0:{http_port}")
+
+        # Start self-keep-alive loop so Render never puts the container to sleep
+        async def keep_alive_loop() -> None:
+            await asyncio.sleep(45)
+            import aiohttp
+            while True:
+                try:
+                    async with aiohttp.ClientSession() as session:
+                        async with session.get(f"{webhook_url}/ping", timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                            logger.info(f"Self-ping keep-alive status: {resp.status}")
+                except Exception as ex:
+                    logger.warning(f"Self-ping warning: {ex}")
+                await asyncio.sleep(480)
+
+        asyncio.create_task(keep_alive_loop())
 
         # Keep server running until shutdown signal
         stop_event = asyncio.Event()
