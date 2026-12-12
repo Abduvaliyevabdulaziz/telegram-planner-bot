@@ -36,7 +36,8 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         "• <b>Quick To-Do:</b> Use <code>/todo Buy groceries</code>\n"
         "• <b>Timed Reminder:</b> <code>/remind 18:30 Call client</code> or <code>/in 45m Check oven</code>\n"
         "• <b>Evening Loop:</b> Prompted every evening at <b>21:00</b> for tomorrow's plan\n"
-        "• <b>Morning Briefing:</b> Delivered every morning at <b>09:00</b> with tasks & summary\n\n"
+        "• <b>Morning Briefing:</b> Delivered every morning at <b>09:00</b> with tasks & summary\n"
+        "• <b>Memories Vault:</b> Tap <b>🎞️ Memories</b> or send any video/photo to save trips & events\n\n"
         "Type /help anytime to see the full command list."
     )
     await message.answer(
@@ -70,6 +71,9 @@ async def cmd_help(message: Message) -> None:
         "<b>🔄 Automated Daily Loop:</b>\n"
         "• <b>21:00 Tashkent:</b> Prompts you to plan tomorrow's tasks\n"
         "• <b>09:00 Tashkent:</b> Sends your morning briefing with tasks & yesterday's spending\n\n"
+        "<b>🎞️ Memories Vault:</b>\n"
+        "• /memories (or tap <b>🎞️ Memories</b>) — Browse your saved trips & event titles (e.g. Dubai, Turkey)\n"
+        "• Send any video or photo directly to save it with a title and description\n\n"
         "<b>Other:</b>\n"
         "• /cancel — Cancel current action / exit state"
     )

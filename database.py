@@ -81,6 +81,18 @@ class Database:
                     ON tasks(user_id, target_date);
                     CREATE INDEX IF NOT EXISTS idx_tasks_remind 
                     ON tasks(is_completed, remind_at);
+
+                    CREATE TABLE IF NOT EXISTS memories (
+                        id SERIAL PRIMARY KEY,
+                        user_id BIGINT NOT NULL,
+                        title TEXT NOT NULL,
+                        media_type TEXT NOT NULL,
+                        file_id TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_memories_user_title
+                    ON memories(user_id, title);
                     """
                 )
             logger.info("PostgreSQL database initialized successfully.")
@@ -133,6 +145,27 @@ class Database:
                     """
                     CREATE INDEX IF NOT EXISTS idx_tasks_remind 
                     ON tasks(is_completed, remind_at);
+                    """
+                )
+
+                # Memories table
+                await db.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS memories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL,
+                        title TEXT NOT NULL,
+                        media_type TEXT NOT NULL,
+                        file_id TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                await db.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_memories_user_title
+                    ON memories(user_id, title);
                     """
                 )
                 await db.commit()
@@ -682,11 +715,11 @@ class Database:
         """
         cleanup_query_pg = """
             DELETE FROM tasks
-            WHERE user_id = $1 AND task_text IN ('📅 My Planner', '💸 Expenses', '➕ Quick Todo', '📊 Today''s Summary')
+            WHERE user_id = $1 AND task_text IN ('📅 My Planner', '💸 Expenses', '➕ Quick Todo', '📊 Today''s Summary', '🎞️ Memories')
         """
         cleanup_query_sqlite = """
             DELETE FROM tasks
-            WHERE user_id = ? AND task_text IN ('📅 My Planner', '💸 Expenses', '➕ Quick Todo', '📊 Today''s Summary')
+            WHERE user_id = ? AND task_text IN ('📅 My Planner', '💸 Expenses', '➕ Quick Todo', '📊 Today''s Summary', '🎞️ Memories')
         """
         if self.is_postgres:
             async with self.pool.acquire() as conn:
@@ -856,3 +889,238 @@ class Database:
             "tomorrow_tasks": tomorrow_tasks,
             "upcoming_reminders": upcoming_reminders,
         }
+
+    # =========================================================================
+    # Memories Operations (Videos / Photos grouped by Title / Place)
+    # =========================================================================
+
+    @staticmethod
+    def _clean_memory_title(title: str) -> str:
+        """Trim and collapse whitespace in a memory album title."""
+        return " ".join(title.strip().split())
+
+    async def add_memory(
+        self,
+        user_id: int,
+        title: str,
+        media_type: str,
+        file_id: str,
+        description: str = "",
+        created_at: str | None = None,
+    ) -> int:
+        """
+        Save a video/photo memory under a title (e.g. 'Dubai', 'Turkey').
+        Reuses existing album casing if a matching title already exists (case-insensitive).
+        """
+        clean_title = self._clean_memory_title(title) or "Untitled Memory"
+        clean_desc = description.strip()
+        ts = created_at or format_dt(get_now())
+
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                existing = await conn.fetchrow(
+                    """
+                    SELECT title FROM memories
+                    WHERE user_id = $1 AND LOWER(title) = LOWER($2)
+                    LIMIT 1
+                    """,
+                    user_id, clean_title,
+                )
+                canonical_title = existing["title"] if existing else clean_title
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO memories (user_id, title, media_type, file_id, description, created_at)
+                    VALUES ($1, $2, $3, $4, $5, $6)
+                    RETURNING id
+                    """,
+                    user_id, canonical_title, media_type, file_id, clean_desc, ts,
+                )
+                return row["id"]
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                async with db.execute(
+                    """
+                    SELECT title FROM memories
+                    WHERE user_id = ? AND LOWER(title) = LOWER(?)
+                    LIMIT 1
+                    """,
+                    (user_id, clean_title),
+                ) as cursor:
+                    existing = await cursor.fetchone()
+                canonical_title = existing["title"] if existing else clean_title
+                cursor = await db.execute(
+                    """
+                    INSERT INTO memories (user_id, title, media_type, file_id, description, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (user_id, canonical_title, media_type, file_id, clean_desc, ts),
+                )
+                await db.commit()
+                mem_id = cursor.lastrowid
+            self._trigger_sync()
+            return mem_id
+
+    async def get_memory_albums(self, user_id: int) -> list[dict[str, Any]]:
+        """
+        Fetch all distinct memory titles/places for a user, along with item count
+        and a stable album_id (MIN(id)) for safe inline callback routing.
+        """
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT MIN(id) AS album_id, title, COUNT(*) AS item_count, MAX(created_at) AS last_added
+                    FROM memories
+                    WHERE user_id = $1
+                    GROUP BY title
+                    ORDER BY last_added DESC, album_id DESC
+                    """,
+                    user_id,
+                )
+                return [dict(r) for r in rows]
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                async with db.execute(
+                    """
+                    SELECT MIN(id) AS album_id, title, COUNT(*) AS item_count, MAX(created_at) AS last_added
+                    FROM memories
+                    WHERE user_id = ?
+                    GROUP BY title
+                    ORDER BY last_added DESC, album_id DESC
+                    """,
+                    (user_id,),
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(r) for r in rows]
+
+    async def get_memory_by_id(self, memory_id: int, user_id: int) -> dict[str, Any] | None:
+        """Fetch a single memory item by ID scoped to user_id."""
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT id, user_id, title, media_type, file_id, description, created_at
+                    FROM memories
+                    WHERE id = $1 AND user_id = $2
+                    """,
+                    memory_id, user_id,
+                )
+                return dict(row) if row else None
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                async with db.execute(
+                    """
+                    SELECT id, user_id, title, media_type, file_id, description, created_at
+                    FROM memories
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (memory_id, user_id),
+                ) as cursor:
+                    row = await cursor.fetchone()
+                    return dict(row) if row else None
+
+    async def get_memories_by_title(self, user_id: int, title: str) -> list[dict[str, Any]]:
+        """Fetch all videos/photos belonging to a memory title in chronological order."""
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT id, user_id, title, media_type, file_id, description, created_at
+                    FROM memories
+                    WHERE user_id = $1 AND title = $2
+                    ORDER BY created_at ASC, id ASC
+                    """,
+                    user_id, title,
+                )
+                return [dict(r) for r in rows]
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                async with db.execute(
+                    """
+                    SELECT id, user_id, title, media_type, file_id, description, created_at
+                    FROM memories
+                    WHERE user_id = ? AND title = ?
+                    ORDER BY created_at ASC, id ASC
+                    """,
+                    (user_id, title),
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(r) for r in rows]
+
+    async def delete_memory(self, memory_id: int, user_id: int) -> bool:
+        """Delete a single memory item by ID."""
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                res = await conn.execute(
+                    "DELETE FROM memories WHERE id = $1 AND user_id = $2",
+                    memory_id, user_id,
+                )
+                return res != "DELETE 0"
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                cursor = await db.execute(
+                    "DELETE FROM memories WHERE id = ? AND user_id = ?",
+                    (memory_id, user_id),
+                )
+                await db.commit()
+                deleted = cursor.rowcount > 0
+            if deleted:
+                self._trigger_sync()
+            return deleted
+
+    async def delete_memory_album(self, user_id: int, title: str) -> int:
+        """Delete all memories under a given title and return deleted count."""
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                res = await conn.execute(
+                    "DELETE FROM memories WHERE user_id = $1 AND title = $2",
+                    user_id, title,
+                )
+                return int(res.split()[-1]) if res.startswith("DELETE ") else 0
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                cursor = await db.execute(
+                    "DELETE FROM memories WHERE user_id = ? AND title = ?",
+                    (user_id, title),
+                )
+                await db.commit()
+                count = cursor.rowcount
+            if count > 0:
+                self._trigger_sync()
+            return count
+
+    async def search_memories(self, user_id: int, query: str) -> list[dict[str, Any]]:
+        """Search memories by matching keyword in title or description."""
+        pattern = f"%{query.strip()}%"
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT id, user_id, title, media_type, file_id, description, created_at
+                    FROM memories
+                    WHERE user_id = $1 AND (title ILIKE $2 OR description ILIKE $2)
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 20
+                    """,
+                    user_id, pattern,
+                )
+                return [dict(r) for r in rows]
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                async with db.execute(
+                    """
+                    SELECT id, user_id, title, media_type, file_id, description, created_at
+                    FROM memories
+                    WHERE user_id = ? AND (LOWER(title) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?))
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 20
+                    """,
+                    (user_id, pattern, pattern),
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(r) for r in rows]

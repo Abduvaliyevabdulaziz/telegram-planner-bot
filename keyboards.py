@@ -24,6 +24,9 @@ def get_main_reply_keyboard() -> ReplyKeyboardMarkup:
         KeyboardButton(text="➕ Quick Todo"),
         KeyboardButton(text="📊 Today's Summary"),
     )
+    builder.row(
+        KeyboardButton(text="🎞️ Memories"),
+    )
     return builder.as_markup(resize_keyboard=True)
 
 
@@ -218,5 +221,129 @@ def get_task_delete_keyboard(tasks: list[dict[str, Any]]) -> InlineKeyboardMarku
 
     builder.row(
         InlineKeyboardButton(text="🔙 Back to Planner", callback_data="refresh_planner")
+    )
+    return builder.as_markup()
+
+
+def get_memories_albums_keyboard(albums: list[dict[str, Any]]) -> InlineKeyboardMarkup:
+    """Inline keyboard displaying all memory titles (e.g. Dubai, Turkey) + actions."""
+    builder = InlineKeyboardBuilder()
+    for album in albums:
+        album_id = album["album_id"]
+        title = album["title"]
+        count = album["item_count"]
+        builder.row(
+            InlineKeyboardButton(
+                text=f"📁 {title} ({count})",
+                callback_data=f"mem_album:{album_id}",
+            )
+        )
+
+    builder.row(
+        InlineKeyboardButton(text="➕ Add Memory", callback_data="mem_add"),
+        InlineKeyboardButton(text="🔍 Search", callback_data="mem_search"),
+    )
+    if albums:
+        builder.row(
+            InlineKeyboardButton(text="🗑️ Delete Album", callback_data="mem_del_menu"),
+        )
+    return builder.as_markup()
+
+
+def get_memory_album_actions_keyboard(album_id: int) -> InlineKeyboardMarkup:
+    """Footer actions shown after sending all videos/photos for a memory title."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="➕ Add More Here", callback_data=f"mem_add_to:{album_id}"),
+        InlineKeyboardButton(text="🗑️ Manage / Delete", callback_data=f"mem_manage:{album_id}"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🎞️ All Memories", callback_data="mem_home"),
+    )
+    return builder.as_markup()
+
+
+def get_memory_pick_title_keyboard(
+    albums: list[dict[str, Any]],
+    cancel_callback: str = "mem_cancel",
+) -> InlineKeyboardMarkup:
+    """Quick selection of existing memory titles when saving a new video/photo."""
+    builder = InlineKeyboardBuilder()
+    for album in albums[:12]:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"📁 {album['title']} ({album['item_count']})",
+                callback_data=f"mem_pick_title:{album['album_id']}",
+            )
+        )
+    builder.row(
+        InlineKeyboardButton(text="❌ Cancel", callback_data=cancel_callback),
+    )
+    return builder.as_markup()
+
+
+def get_memory_upload_done_keyboard(album_id: int | None = None) -> InlineKeyboardMarkup:
+    """Shown while user is uploading videos into a memory title."""
+    builder = InlineKeyboardBuilder()
+    if album_id is not None:
+        builder.row(
+            InlineKeyboardButton(text="🎞️ View This Memory", callback_data=f"mem_album:{album_id}"),
+        )
+    builder.row(
+        InlineKeyboardButton(text="✅ Done", callback_data="mem_home"),
+    )
+    return builder.as_markup()
+
+
+def get_memory_skip_desc_keyboard() -> InlineKeyboardMarkup:
+    """Allows saving a memory without typing a description."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="⏭️ Save Without Description", callback_data="mem_skip_desc"),
+        InlineKeyboardButton(text="❌ Cancel", callback_data="mem_cancel"),
+    )
+    return builder.as_markup()
+
+
+def get_memory_manage_items_keyboard(
+    items: list[dict[str, Any]],
+    album_id: int,
+) -> InlineKeyboardMarkup:
+    """Buttons to delete individual memories inside an album or delete the whole album."""
+    builder = InlineKeyboardBuilder()
+    del_buttons: list[InlineKeyboardButton] = []
+    for idx, item in enumerate(items, start=1):
+        icon = "🎥" if item["media_type"] in ("video", "video_note") else "🖼️"
+        del_buttons.append(
+            InlineKeyboardButton(
+                text=f"🗑️ #{idx} {icon}",
+                callback_data=f"mem_del_item:{item['id']}:{album_id}",
+            )
+        )
+    for i in range(0, len(del_buttons), 2):
+        builder.row(*del_buttons[i : i + 2])
+
+    builder.row(
+        InlineKeyboardButton(text="⚠️ Delete Entire Album", callback_data=f"mem_del_album:{album_id}"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🔙 Back", callback_data=f"mem_album:{album_id}"),
+        InlineKeyboardButton(text="🎞️ All Memories", callback_data="mem_home"),
+    )
+    return builder.as_markup()
+
+
+def get_memory_delete_albums_keyboard(albums: list[dict[str, Any]]) -> InlineKeyboardMarkup:
+    """Menu to delete a whole memory title/album."""
+    builder = InlineKeyboardBuilder()
+    for album in albums:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"🗑️ Delete {album['title']} ({album['item_count']})",
+                callback_data=f"mem_del_album:{album['album_id']}",
+            )
+        )
+    builder.row(
+        InlineKeyboardButton(text="🔙 Back to Memories", callback_data="mem_home"),
     )
     return builder.as_markup()

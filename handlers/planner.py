@@ -56,7 +56,7 @@ class PlannerStates(StatesGroup):
     waiting_for_intake_remind_time = State()
 
 
-MAIN_MENU_BUTTONS = {"💸 Expenses", "📅 My Planner", "➕ Quick Todo", "📊 Today's Summary"}
+MAIN_MENU_BUTTONS = {"💸 Expenses", "📅 My Planner", "➕ Quick Todo", "📊 Today's Summary", "🎞️ Memories"}
 PENDING_INTAKE_TEXTS: dict[int, str] = {}
 
 
@@ -210,6 +210,11 @@ async def handle_button_breakout(message: Message, state: FSMContext, db: Databa
         elif text == "💸 Expenses":
             from handlers.expenses import show_expenses_menu
             await show_expenses_menu(message)
+            return True
+        elif text == "🎞️ Memories" or text == "/memories":
+            from handlers.memories import build_memories_home_view
+            m_text, m_kb = await build_memories_home_view(message.from_user.id, db)
+            await message.answer(m_text, reply_markup=m_kb, parse_mode="HTML")
             return True
         elif text == "/cancel":
             await message.answer("❌ Action cancelled.", reply_markup=get_main_reply_keyboard())

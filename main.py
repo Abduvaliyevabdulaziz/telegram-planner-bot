@@ -25,7 +25,7 @@ except ImportError:
 from config import settings, TIMEZONE, format_currency
 from database import Database
 from cloud_sync import CloudSyncManager
-from handlers import common_router, expenses_router, planner_router
+from handlers import common_router, expenses_router, memories_router, planner_router
 from middlewares import AdminMiddleware
 from scheduler import (
     create_scheduler,
@@ -164,6 +164,7 @@ async def main() -> None:
     # 7. Register Routers in precedence order
     dp.include_router(common_router)
     dp.include_router(expenses_router)
+    dp.include_router(memories_router)
     dp.include_router(planner_router)
 
     # 8. Run startup lifecycle

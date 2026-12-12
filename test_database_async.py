@@ -117,6 +117,67 @@ class TestAsyncDatabase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(yesterday_tasks), 1)
         self.assertEqual(yesterday_tasks[0]["task_text"], "Old completed task")
 
+    async def test_memories_lifecycle(self):
+        user_id = 777
+
+        # 1. Add memories under Dubai (different casing merges cleanly) and Turkey
+        m1 = await self.db.add_memory(
+            user_id=user_id,
+            title="Dubai",
+            media_type="video",
+            file_id="vid_dubai_1",
+            description="Burj Khalifa fountain night show",
+            created_at="2026-12-10 20:00:00",
+        )
+        m2 = await self.db.add_memory(
+            user_id=user_id,
+            title="dubai",
+            media_type="video",
+            file_id="vid_dubai_2",
+            description="Desert safari sunset",
+            created_at="2026-12-11 18:00:00",
+        )
+        m3 = await self.db.add_memory(
+            user_id=user_id,
+            title="Turkey",
+            media_type="video",
+            file_id="vid_turkey_1",
+            description="Istanbul Bosphorus ferry",
+            created_at="2026-12-12 12:00:00",
+        )
+        self.assertGreater(m1, 0)
+        self.assertGreater(m2, 0)
+        self.assertGreater(m3, 0)
+
+        # 2. Verify albums grouped properly (2 titles: Turkey, Dubai)
+        albums = await self.db.get_memory_albums(user_id)
+        self.assertEqual(len(albums), 2)
+        album_map = {a["title"]: a for a in albums}
+        self.assertIn("Dubai", album_map)
+        self.assertIn("Turkey", album_map)
+        self.assertEqual(album_map["Dubai"]["item_count"], 2)
+        self.assertEqual(album_map["Turkey"]["item_count"], 1)
+
+        # 3. Verify opening Dubai album fetches both videos in chronological order
+        dubai_items = await self.db.get_memories_by_title(user_id, "Dubai")
+        self.assertEqual(len(dubai_items), 2)
+        self.assertEqual(dubai_items[0]["file_id"], "vid_dubai_1")
+        self.assertEqual(dubai_items[1]["file_id"], "vid_dubai_2")
+
+        # 4. Search across title and description
+        search_res = await self.db.search_memories(user_id, "fountain")
+        self.assertEqual(len(search_res), 1)
+        self.assertEqual(search_res[0]["title"], "Dubai")
+
+        # 5. Delete single item and delete album
+        deleted_one = await self.db.delete_memory(m1, user_id)
+        self.assertTrue(deleted_one)
+        self.assertEqual(len(await self.db.get_memories_by_title(user_id, "Dubai")), 1)
+
+        deleted_album_count = await self.db.delete_memory_album(user_id, "Dubai")
+        self.assertEqual(deleted_album_count, 1)
+        self.assertEqual(len(await self.db.get_memory_albums(user_id)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
