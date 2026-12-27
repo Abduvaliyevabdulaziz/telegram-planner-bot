@@ -178,6 +178,33 @@ class TestAsyncDatabase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deleted_album_count, 1)
         self.assertEqual(len(await self.db.get_memory_albums(user_id)), 1)
 
+    async def test_incomes_lifecycle(self):
+        user_id = 555
+        today = "2026-12-27"
+
+        inc1_id = await self.db.add_income(user_id, 500000, "salary", f"{today} 10:00:00")
+        inc2_id = await self.db.add_income(user_id, 150000, "freelance", f"{today} 14:00:00")
+        self.assertGreater(inc1_id, 0)
+        self.assertGreater(inc2_id, 0)
+
+        today_income = await self.db.get_incomes_sum_for_date(user_id, today)
+        self.assertEqual(today_income, 650000)
+
+        stats = await self.db.get_income_stats_by_period(
+            user_id, f"{today} 00:00:00", f"{today} 23:59:59"
+        )
+        self.assertEqual(stats["total"], 650000)
+        self.assertEqual(stats["count"], 2)
+        self.assertEqual(stats["sources"][0]["source"], "salary")
+        self.assertEqual(stats["sources"][0]["amount"], 500000)
+
+        all_incomes = await self.db.get_all_incomes(user_id)
+        self.assertEqual(len(all_incomes), 2)
+
+        deleted = await self.db.delete_income(inc2_id, user_id)
+        self.assertTrue(deleted)
+        self.assertEqual(await self.db.get_incomes_sum_for_date(user_id, today), 500000)
+
 
 if __name__ == "__main__":
     unittest.main()

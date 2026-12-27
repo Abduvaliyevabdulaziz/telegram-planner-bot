@@ -68,6 +68,16 @@ class Database:
                     CREATE INDEX IF NOT EXISTS idx_expenses_user_created 
                     ON expenses(user_id, created_at);
 
+                    CREATE TABLE IF NOT EXISTS incomes (
+                        id SERIAL PRIMARY KEY,
+                        user_id BIGINT NOT NULL,
+                        amount BIGINT NOT NULL,
+                        source TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_incomes_user_created
+                    ON incomes(user_id, created_at);
+
                     CREATE TABLE IF NOT EXISTS tasks (
                         id SERIAL PRIMARY KEY,
                         user_id BIGINT NOT NULL,
@@ -118,6 +128,25 @@ class Database:
                     """
                     CREATE INDEX IF NOT EXISTS idx_expenses_user_created 
                     ON expenses(user_id, created_at);
+                    """
+                )
+
+                # Incomes table
+                await db.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS incomes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL,
+                        amount INTEGER NOT NULL,
+                        source TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                await db.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_incomes_user_created
+                    ON incomes(user_id, created_at);
                     """
                 )
 
@@ -178,53 +207,58 @@ class Database:
             logger.info("PostgreSQL pool closed.")
 
     # =========================================================================
-    # Expenses Operations
+    # Shared Ledger Operations (Expenses & Incomes)
     # =========================================================================
 
-    async def add_expense(
-        self, user_id: int, amount: int, category: str, created_at: str | None = None
+    _LEDGER_CONFIG = {
+        "expenses": ("category", "categories"),
+        "incomes": ("source", "sources"),
+    }
+
+    async def _add_ledger_entry(
+        self, table: str, user_id: int, amount: int, label: str, created_at: str | None = None
     ) -> int:
-        """Add a new expense entry and return its ID."""
+        label_col, _ = self._LEDGER_CONFIG[table]
         ts = created_at or format_dt(get_now())
         if self.is_postgres:
             async with self.pool.acquire() as conn:
                 row = await conn.fetchrow(
-                    """
-                    INSERT INTO expenses (user_id, amount, category, created_at)
+                    f"""
+                    INSERT INTO {table} (user_id, amount, {label_col}, created_at)
                     VALUES ($1, $2, $3, $4)
                     RETURNING id
                     """,
-                    user_id, int(amount), category.strip(), ts,
+                    user_id, int(amount), label.strip(), ts,
                 )
                 return row["id"]
         else:
             async with aiosqlite.connect(self.db_path) as db:
                 cursor = await db.execute(
-                    """
-                    INSERT INTO expenses (user_id, amount, category, created_at)
+                    f"""
+                    INSERT INTO {table} (user_id, amount, {label_col}, created_at)
                     VALUES (?, ?, ?, ?)
                     """,
-                    (user_id, int(amount), category.strip(), ts),
+                    (user_id, int(amount), label.strip(), ts),
                 )
                 await db.commit()
                 row_id = cursor.lastrowid
             self._trigger_sync()
             return row_id
 
-    async def delete_expense(self, expense_id: int, user_id: int) -> bool:
-        """Delete an expense by ID if it belongs to the user."""
+    async def _delete_ledger_entry(self, table: str, entry_id: int, user_id: int) -> bool:
+        self._LEDGER_CONFIG[table]
         if self.is_postgres:
             async with self.pool.acquire() as conn:
                 res = await conn.execute(
-                    "DELETE FROM expenses WHERE id = $1 AND user_id = $2",
-                    expense_id, user_id,
+                    f"DELETE FROM {table} WHERE id = $1 AND user_id = $2",
+                    entry_id, user_id,
                 )
                 return res != "DELETE 0"
         else:
             async with aiosqlite.connect(self.db_path) as db:
                 cursor = await db.execute(
-                    "DELETE FROM expenses WHERE id = ? AND user_id = ?",
-                    (expense_id, user_id),
+                    f"DELETE FROM {table} WHERE id = ? AND user_id = ?",
+                    (entry_id, user_id),
                 )
                 await db.commit()
                 deleted = cursor.rowcount > 0
@@ -232,34 +266,34 @@ class Database:
                 self._trigger_sync()
             return deleted
 
-    async def get_expense_by_id(self, expense_id: int) -> dict[str, Any] | None:
-        """Fetch a single expense by its ID."""
+    async def _get_ledger_entry_by_id(self, table: str, entry_id: int) -> dict[str, Any] | None:
+        label_col, _ = self._LEDGER_CONFIG[table]
         if self.is_postgres:
             async with self.pool.acquire() as conn:
                 row = await conn.fetchrow(
-                    "SELECT id, user_id, amount, category, created_at FROM expenses WHERE id = $1",
-                    expense_id,
+                    f"SELECT id, user_id, amount, {label_col}, created_at FROM {table} WHERE id = $1",
+                    entry_id,
                 )
                 return dict(row) if row else None
         else:
             async with aiosqlite.connect(self.db_path) as db:
                 db.row_factory = aiosqlite.Row
                 async with db.execute(
-                    "SELECT id, user_id, amount, category, created_at FROM expenses WHERE id = ?",
-                    (expense_id,),
+                    f"SELECT id, user_id, amount, {label_col}, created_at FROM {table} WHERE id = ?",
+                    (entry_id,),
                 ) as cursor:
                     row = await cursor.fetchone()
                     return dict(row) if row else None
 
-    async def get_expenses_sum_for_date(self, user_id: int, date_str: str) -> int:
-        """Calculate total amount spent on a specific date (YYYY-MM-DD)."""
+    async def _get_ledger_sum_for_date(self, table: str, user_id: int, date_str: str) -> int:
+        self._LEDGER_CONFIG[table]
         pattern = f"{date_str}%"
         if self.is_postgres:
             async with self.pool.acquire() as conn:
                 val = await conn.fetchval(
-                    """
+                    f"""
                     SELECT COALESCE(SUM(amount), 0)
-                    FROM expenses
+                    FROM {table}
                     WHERE user_id = $1 AND created_at LIKE $2
                     """,
                     user_id, pattern,
@@ -268,9 +302,9 @@ class Database:
         else:
             async with aiosqlite.connect(self.db_path) as db:
                 async with db.execute(
-                    """
+                    f"""
                     SELECT COALESCE(SUM(amount), 0)
-                    FROM expenses
+                    FROM {table}
                     WHERE user_id = ? AND created_at LIKE ?
                     """,
                     (user_id, pattern),
@@ -278,19 +312,44 @@ class Database:
                     row = await cursor.fetchone()
                     return int(row[0]) if row else 0
 
-    async def get_expense_stats_by_period(
-        self, user_id: int, start_dt: str, end_dt: str
+    async def _get_ledger_sum_by_period(
+        self, table: str, user_id: int, start_dt: str, end_dt: str
+    ) -> int:
+        self._LEDGER_CONFIG[table]
+        if self.is_postgres:
+            async with self.pool.acquire() as conn:
+                val = await conn.fetchval(
+                    f"""
+                    SELECT COALESCE(SUM(amount), 0)
+                    FROM {table}
+                    WHERE user_id = $1 AND created_at >= $2 AND created_at <= $3
+                    """,
+                    user_id, start_dt, end_dt,
+                )
+                return int(val) if val else 0
+        else:
+            async with aiosqlite.connect(self.db_path) as db:
+                async with db.execute(
+                    f"""
+                    SELECT COALESCE(SUM(amount), 0)
+                    FROM {table}
+                    WHERE user_id = ? AND created_at >= ? AND created_at <= ?
+                    """,
+                    (user_id, start_dt, end_dt),
+                ) as cursor:
+                    row = await cursor.fetchone()
+                    return int(row[0]) if row else 0
+
+    async def _get_ledger_stats_by_period(
+        self, table: str, user_id: int, start_dt: str, end_dt: str
     ) -> dict[str, Any]:
-        """
-        Calculate total sum, category breakdown with percentages,
-        and last 10 individual transactions within a time period.
-        """
+        label_col, group_key = self._LEDGER_CONFIG[table]
         if self.is_postgres:
             async with self.pool.acquire() as conn:
                 sum_row = await conn.fetchrow(
-                    """
+                    f"""
                     SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count
-                    FROM expenses
+                    FROM {table}
                     WHERE user_id = $1 AND created_at >= $2 AND created_at <= $3
                     """,
                     user_id, start_dt, end_dt,
@@ -298,34 +357,33 @@ class Database:
                 total = int(sum_row["total"]) if sum_row else 0
                 count = int(sum_row["count"]) if sum_row else 0
 
-                categories: list[dict[str, Any]] = []
+                groups: list[dict[str, Any]] = []
                 if total > 0:
                     rows = await conn.fetch(
-                        """
-                        SELECT category, SUM(amount) AS cat_total, COUNT(*) AS cat_count
-                        FROM expenses
+                        f"""
+                        SELECT {label_col}, SUM(amount) AS grp_total, COUNT(*) AS grp_count
+                        FROM {table}
                         WHERE user_id = $1 AND created_at >= $2 AND created_at <= $3
-                        GROUP BY category
-                        ORDER BY cat_total DESC
+                        GROUP BY {label_col}
+                        ORDER BY grp_total DESC
                         """,
                         user_id, start_dt, end_dt,
                     )
                     for r in rows:
-                        cat_amount = int(r["cat_total"])
-                        percentage = round((cat_amount / total) * 100, 1)
-                        categories.append(
+                        grp_amount = int(r["grp_total"])
+                        groups.append(
                             {
-                                "category": r["category"],
-                                "amount": cat_amount,
-                                "count": int(r["cat_count"]),
-                                "percentage": percentage,
+                                label_col: r[label_col],
+                                "amount": grp_amount,
+                                "count": int(r["grp_count"]),
+                                "percentage": round((grp_amount / total) * 100, 1),
                             }
                         )
 
                 recent_rows = await conn.fetch(
-                    """
-                    SELECT id, amount, category, created_at
-                    FROM expenses
+                    f"""
+                    SELECT id, amount, {label_col}, created_at
+                    FROM {table}
                     WHERE user_id = $1 AND created_at >= $2 AND created_at <= $3
                     ORDER BY created_at DESC, id DESC
                     LIMIT 10
@@ -333,22 +391,19 @@ class Database:
                     user_id, start_dt, end_dt,
                 )
                 recent = [dict(r) for r in recent_rows]
-
                 return {
                     "total": total,
                     "count": count,
-                    "categories": categories,
+                    group_key: groups,
                     "recent_transactions": recent,
                 }
         else:
             async with aiosqlite.connect(self.db_path) as db:
                 db.row_factory = aiosqlite.Row
-
-                # 1. Total sum and count
                 async with db.execute(
-                    """
+                    f"""
                     SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count
-                    FROM expenses
+                    FROM {table}
                     WHERE user_id = ? AND created_at >= ? AND created_at <= ?
                     """,
                     (user_id, start_dt, end_dt),
@@ -357,38 +412,34 @@ class Database:
                     total = int(sum_row["total"]) if sum_row else 0
                     count = int(sum_row["count"]) if sum_row else 0
 
-                # 2. Grouped breakdown by category
-                categories: list[dict[str, Any]] = []
+                groups: list[dict[str, Any]] = []
                 if total > 0:
                     async with db.execute(
-                        """
-                        SELECT category, SUM(amount) AS cat_total, COUNT(*) AS cat_count
-                        FROM expenses
+                        f"""
+                        SELECT {label_col}, SUM(amount) AS grp_total, COUNT(*) AS grp_count
+                        FROM {table}
                         WHERE user_id = ? AND created_at >= ? AND created_at <= ?
-                        GROUP BY category
-                        ORDER BY cat_total DESC
+                        GROUP BY {label_col}
+                        ORDER BY grp_total DESC
                         """,
                         (user_id, start_dt, end_dt),
                     ) as cursor:
                         rows = await cursor.fetchall()
                         for r in rows:
-                            cat_amount = int(r["cat_total"])
-                            percentage = round((cat_amount / total) * 100, 1)
-                            categories.append(
+                            grp_amount = int(r["grp_total"])
+                            groups.append(
                                 {
-                                    "category": r["category"],
-                                    "amount": cat_amount,
-                                    "count": int(r["cat_count"]),
-                                    "percentage": percentage,
+                                    label_col: r[label_col],
+                                    "amount": grp_amount,
+                                    "count": int(r["grp_count"]),
+                                    "percentage": round((grp_amount / total) * 100, 1),
                                 }
                             )
 
-                # 3. Last 10 transactions
-                recent: list[dict[str, Any]] = []
                 async with db.execute(
-                    """
-                    SELECT id, amount, category, created_at
-                    FROM expenses
+                    f"""
+                    SELECT id, amount, {label_col}, created_at
+                    FROM {table}
                     WHERE user_id = ? AND created_at >= ? AND created_at <= ?
                     ORDER BY created_at DESC, id DESC
                     LIMIT 10
@@ -401,18 +452,18 @@ class Database:
                 return {
                     "total": total,
                     "count": count,
-                    "categories": categories,
+                    group_key: groups,
                     "recent_transactions": recent,
                 }
 
-    async def get_all_expenses(self, user_id: int) -> list[dict[str, Any]]:
-        """Retrieve all expenses for CSV export."""
+    async def _get_all_ledger_entries(self, table: str, user_id: int) -> list[dict[str, Any]]:
+        label_col, _ = self._LEDGER_CONFIG[table]
         if self.is_postgres:
             async with self.pool.acquire() as conn:
                 rows = await conn.fetch(
-                    """
-                    SELECT id, created_at, amount, category
-                    FROM expenses
+                    f"""
+                    SELECT id, created_at, amount, {label_col}
+                    FROM {table}
                     WHERE user_id = $1
                     ORDER BY created_at ASC, id ASC
                     """,
@@ -423,9 +474,9 @@ class Database:
             async with aiosqlite.connect(self.db_path) as db:
                 db.row_factory = aiosqlite.Row
                 async with db.execute(
-                    """
-                    SELECT id, created_at, amount, category
-                    FROM expenses
+                    f"""
+                    SELECT id, created_at, amount, {label_col}
+                    FROM {table}
                     WHERE user_id = ?
                     ORDER BY created_at ASC, id ASC
                     """,
@@ -433,6 +484,82 @@ class Database:
                 ) as cursor:
                     rows = await cursor.fetchall()
                     return [dict(r) for r in rows]
+
+    # =========================================================================
+    # Expenses Operations
+    # =========================================================================
+
+    async def add_expense(
+        self, user_id: int, amount: int, category: str, created_at: str | None = None
+    ) -> int:
+        """Add a new expense entry and return its ID."""
+        return await self._add_ledger_entry("expenses", user_id, amount, category, created_at)
+
+    async def delete_expense(self, expense_id: int, user_id: int) -> bool:
+        """Delete an expense by ID if it belongs to the user."""
+        return await self._delete_ledger_entry("expenses", expense_id, user_id)
+
+    async def get_expense_by_id(self, expense_id: int) -> dict[str, Any] | None:
+        """Fetch a single expense by its ID."""
+        return await self._get_ledger_entry_by_id("expenses", expense_id)
+
+    async def get_expenses_sum_for_date(self, user_id: int, date_str: str) -> int:
+        """Calculate total amount spent on a specific date (YYYY-MM-DD)."""
+        return await self._get_ledger_sum_for_date("expenses", user_id, date_str)
+
+    async def get_expenses_sum_by_period(
+        self, user_id: int, start_dt: str, end_dt: str
+    ) -> int:
+        """Calculate total amount spent within a time period."""
+        return await self._get_ledger_sum_by_period("expenses", user_id, start_dt, end_dt)
+
+    async def get_expense_stats_by_period(
+        self, user_id: int, start_dt: str, end_dt: str
+    ) -> dict[str, Any]:
+        """Calculate total sum, category breakdown, and last 10 transactions."""
+        return await self._get_ledger_stats_by_period("expenses", user_id, start_dt, end_dt)
+
+    async def get_all_expenses(self, user_id: int) -> list[dict[str, Any]]:
+        """Retrieve all expenses for CSV export."""
+        return await self._get_all_ledger_entries("expenses", user_id)
+
+    # =========================================================================
+    # Incomes Operations
+    # =========================================================================
+
+    async def add_income(
+        self, user_id: int, amount: int, source: str, created_at: str | None = None
+    ) -> int:
+        """Add a new income entry and return its ID."""
+        return await self._add_ledger_entry("incomes", user_id, amount, source, created_at)
+
+    async def delete_income(self, income_id: int, user_id: int) -> bool:
+        """Delete an income by ID if it belongs to the user."""
+        return await self._delete_ledger_entry("incomes", income_id, user_id)
+
+    async def get_income_by_id(self, income_id: int) -> dict[str, Any] | None:
+        """Fetch a single income by its ID."""
+        return await self._get_ledger_entry_by_id("incomes", income_id)
+
+    async def get_incomes_sum_for_date(self, user_id: int, date_str: str) -> int:
+        """Calculate total income earned on a specific date (YYYY-MM-DD)."""
+        return await self._get_ledger_sum_for_date("incomes", user_id, date_str)
+
+    async def get_incomes_sum_by_period(
+        self, user_id: int, start_dt: str, end_dt: str
+    ) -> int:
+        """Calculate total income earned within a time period."""
+        return await self._get_ledger_sum_by_period("incomes", user_id, start_dt, end_dt)
+
+    async def get_income_stats_by_period(
+        self, user_id: int, start_dt: str, end_dt: str
+    ) -> dict[str, Any]:
+        """Calculate total income, source breakdown, and last 10 entries."""
+        return await self._get_ledger_stats_by_period("incomes", user_id, start_dt, end_dt)
+
+    async def get_all_incomes(self, user_id: int) -> list[dict[str, Any]]:
+        """Retrieve all incomes for CSV export."""
+        return await self._get_all_ledger_entries("incomes", user_id)
 
     # =========================================================================
     # Tasks Operations

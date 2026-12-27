@@ -25,6 +25,8 @@ from database import Database
 from keyboards import (
     get_expense_undo_keyboard,
     get_expenses_menu_keyboard,
+    get_income_undo_keyboard,
+    get_incomes_menu_keyboard,
     get_main_reply_keyboard,
 )
 
@@ -36,6 +38,38 @@ router = Router(name="expenses_router")
 # =============================================================================
 # Helper & Parser Functions
 # =============================================================================
+
+def _parse_amount_and_label(text: str, require_plus: bool = False) -> tuple[int, str] | None:
+    """
+    Shared parser for amounts with optional 'k'/'к' shorthand and trailing label.
+    When require_plus=True, input must start with '+'.
+    """
+    cleaned = text.strip()
+    if not cleaned or cleaned.startswith("/"):
+        return None
+
+    prefix = r"\+\s*" if require_plus else ""
+    pattern = rf"^{prefix}(\d+(?:[\s_]\d+)*(?:\.\d+)?)\s*([kKкК]?)\s*(.*)$"
+    match = re.match(pattern, cleaned)
+    if not match:
+        return None
+
+    num_str, k_suffix, label_part = match.groups()
+    num_clean = num_str.replace(" ", "").replace("_", "")
+
+    try:
+        val = float(num_clean)
+        if k_suffix.lower() in ("k", "к"):
+            val *= 1000
+        amount = int(round(val))
+        if amount <= 0:
+            return None
+
+        label = label_part.strip() or "General"
+        return amount, label
+    except (ValueError, OverflowError):
+        return None
+
 
 def parse_expense_text(text: str) -> tuple[int, str] | None:
     """
@@ -49,34 +83,19 @@ def parse_expense_text(text: str) -> tuple[int, str] | None:
       - '70k' -> (70000, 'General')
     Returns (amount, category) or None if not matching.
     """
-    cleaned = text.strip()
-    if not cleaned or cleaned.startswith("/"):
-        return None
+    return _parse_amount_and_label(text, require_plus=False)
 
-    # Matches starting with a number (with optional spaces/dots) and optional 'k'
-    pattern = r"^(\d+(?:[\s_]\d+)*(?:\.\d+)?)\s*([kKкК]?)\s*(.*)$"
-    match = re.match(pattern, cleaned)
-    if not match:
-        return None
 
-    num_str, k_suffix, category_part = match.groups()
-    num_clean = num_str.replace(" ", "").replace("_", "")
-
-    try:
-        val = float(num_clean)
-        if k_suffix.lower() in ("k", "к"):
-            val *= 1000
-        amount = int(round(val))
-        if amount <= 0:
-            return None
-
-        category = category_part.strip()
-        if not category:
-            category = "General"
-
-        return amount, category
-    except (ValueError, OverflowError):
-        return None
+def parse_income_text(text: str) -> tuple[int, str] | None:
+    """
+    Parses natural income text starting with '+':
+      - '+500000 salary' -> (500000, 'salary')
+      - '+ 150k freelance' -> (150000, 'freelance')
+      - '+12.5k bonus' -> (12500, 'bonus')
+      - '+500k' -> (500000, 'General')
+    Returns (amount, source) or None if not matching.
+    """
+    return _parse_amount_and_label(text, require_plus=True)
 
 
 def is_expense_message(text: str | None) -> bool:
@@ -86,13 +105,26 @@ def is_expense_message(text: str | None) -> bool:
     return parse_expense_text(text) is not None
 
 
-def format_report_message(
-    title: str, stats: dict[str, Any], date_subtitle: str = ""
+def is_income_message(text: str | None) -> bool:
+    """Filter helper: returns True only if text starts with '+' and an income amount."""
+    if not text:
+        return False
+    return parse_income_text(text) is not None
+
+
+def _format_ledger_report_message(
+    title: str,
+    stats: dict[str, Any],
+    date_subtitle: str = "",
+    group_key: str = "categories",
+    label_key: str = "category",
+    group_heading: str = "Grouped Breakdown by Category",
+    empty_text: str = "No expenses recorded for this period.",
 ) -> str:
-    """Formats the expense statistics according to requirements."""
+    """Shared formatter for expense and income period reports."""
     total = stats.get("total", 0)
     count = stats.get("count", 0)
-    categories = stats.get("categories", [])
+    groups = stats.get(group_key, [])
     recent = stats.get("recent_transactions", [])
 
     lines = [f"📊 <b>{title}</b>"]
@@ -101,65 +133,109 @@ def format_report_message(
     lines.append("")
 
     if count == 0 or total == 0:
-        lines.append("<i>No expenses recorded for this period.</i>")
+        lines.append(f"<i>{empty_text}</i>")
         return "\n".join(lines)
 
     lines.append(f"💰 <b>Grand Total:</b> <b>{format_currency(total)}</b> ({count} entries)\n")
 
-    # Grouped Breakdown by Category
-    lines.append("🏷️ <b>Grouped Breakdown by Category:</b>")
-    for cat in categories:
-        c_name = cat["category"]
-        c_amt = format_currency(cat["amount"])
-        c_pct = cat["percentage"]
-        lines.append(f"• <b>{c_name}:</b> {c_amt} ({c_pct}%)")
+    lines.append(f"🏷️ <b>{group_heading}:</b>")
+    for grp in groups:
+        g_name = grp[label_key]
+        g_amt = format_currency(grp["amount"])
+        g_pct = grp["percentage"]
+        lines.append(f"• <b>{g_name}:</b> {g_amt} ({g_pct}%)")
 
-    # Last 10 individual transactions
     lines.append("\n📝 <b>Last Individual Transactions:</b>")
     for tx in recent[:10]:
         time_part = tx["created_at"][5:16]  # MM-DD HH:MM
         tx_amt = format_currency(tx["amount"])
-        tx_cat = tx["category"]
-        lines.append(f"• <code>{time_part}</code> — <b>{tx_amt}</b> ({tx_cat})")
+        tx_label = tx[label_key]
+        lines.append(f"• <code>{time_part}</code> — <b>{tx_amt}</b> ({tx_label})")
 
     return "\n".join(lines)
 
 
-async def get_period_report_text(db: Database, user_id: int, period: str) -> str:
-    """Generates formatted report text for today, week, month, or 2months."""
-    now = get_now()
-    if period in ("today", "day"):
-        today_str = get_today_str()
-        start_dt = f"{today_str} 00:00:00"
-        end_dt = f"{today_str} 23:59:59"
-        title = "Today's Expense Report"
-        subtitle = f"{today_str}"
-    elif period in ("week", "this week", "weekly"):
-        week_ago_str = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-        today_str = get_today_str()
-        start_dt = f"{week_ago_str} 00:00:00"
-        end_dt = f"{today_str} 23:59:59"
-        title = "This Week's Expense Report (Last 7 Days)"
-        subtitle = f"{week_ago_str} to {today_str}"
-    elif period in ("month", "this month", "this months", "monthly"):
-        month_start_str = now.strftime("%Y-%m-01")
-        today_str = get_today_str()
-        start_dt = f"{month_start_str} 00:00:00"
-        end_dt = f"{today_str} 23:59:59"
-        title = f"This Month's Report ({now.strftime('%B %Y')})"
-        subtitle = f"{month_start_str} to {today_str}"
-    elif period in ("2months", "last 2 months"):
-        sixty_days_str = (now - timedelta(days=60)).strftime("%Y-%m-%d")
-        today_str = get_today_str()
-        start_dt = f"{sixty_days_str} 00:00:00"
-        end_dt = f"{today_str} 23:59:59"
-        title = "Last 2 Months Report (60 Days)"
-        subtitle = f"{sixty_days_str} to {today_str}"
-    else:
-        return "⚠️ Unknown period requested."
+def format_report_message(
+    title: str, stats: dict[str, Any], date_subtitle: str = ""
+) -> str:
+    """Formats the expense statistics according to requirements."""
+    return _format_ledger_report_message(
+        title=title,
+        stats=stats,
+        date_subtitle=date_subtitle,
+        group_key="categories",
+        label_key="category",
+        group_heading="Grouped Breakdown by Category",
+        empty_text="No expenses recorded for this period.",
+    )
 
+
+def format_income_report_message(
+    title: str, stats: dict[str, Any], date_subtitle: str = ""
+) -> str:
+    """Formats the income statistics."""
+    return _format_ledger_report_message(
+        title=title,
+        stats=stats,
+        date_subtitle=date_subtitle,
+        group_key="sources",
+        label_key="source",
+        group_heading="Grouped Breakdown by Source",
+        empty_text="No incomes recorded for this period.",
+    )
+
+
+def _resolve_period_range(period: str, label: str) -> tuple[str, str, str, str] | None:
+    """Resolve period key into (start_dt, end_dt, title, subtitle)."""
+    now = get_now()
+    today_str = get_today_str()
+    if period in ("today", "day"):
+        return f"{today_str} 00:00:00", f"{today_str} 23:59:59", f"Today's {label} Report", today_str
+    if period in ("week", "this week", "weekly"):
+        week_ago_str = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+        return (
+            f"{week_ago_str} 00:00:00",
+            f"{today_str} 23:59:59",
+            f"This Week's {label} Report (Last 7 Days)",
+            f"{week_ago_str} to {today_str}",
+        )
+    if period in ("month", "this month", "this months", "monthly"):
+        month_start_str = now.strftime("%Y-%m-01")
+        return (
+            f"{month_start_str} 00:00:00",
+            f"{today_str} 23:59:59",
+            f"This Month's {label} Report ({now.strftime('%B %Y')})",
+            f"{month_start_str} to {today_str}",
+        )
+    if period in ("2months", "last 2 months"):
+        sixty_days_str = (now - timedelta(days=60)).strftime("%Y-%m-%d")
+        return (
+            f"{sixty_days_str} 00:00:00",
+            f"{today_str} 23:59:59",
+            f"Last 2 Months {label} Report (60 Days)",
+            f"{sixty_days_str} to {today_str}",
+        )
+    return None
+
+
+async def get_period_report_text(db: Database, user_id: int, period: str) -> str:
+    """Generates formatted expense report text for today, week, month, or 2months."""
+    resolved = _resolve_period_range(period, "Expense")
+    if not resolved:
+        return "⚠️ Unknown period requested."
+    start_dt, end_dt, title, subtitle = resolved
     stats = await db.get_expense_stats_by_period(user_id, start_dt, end_dt)
     return format_report_message(title, stats, subtitle)
+
+
+async def get_income_period_report_text(db: Database, user_id: int, period: str) -> str:
+    """Generates formatted income report text for today, week, month, or 2months."""
+    resolved = _resolve_period_range(period, "Income")
+    if not resolved:
+        return "⚠️ Unknown period requested."
+    start_dt, end_dt, title, subtitle = resolved
+    stats = await db.get_income_stats_by_period(user_id, start_dt, end_dt)
+    return format_income_report_message(title, stats, subtitle)
 
 
 # =============================================================================
@@ -357,48 +433,48 @@ async def handle_spent_command(message: Message, db: Database) -> None:
 # CSV Export
 # =============================================================================
 
-@router.message(Command("export"))
-@router.callback_query(F.data == "export_expenses_csv")
-async def handle_export_csv(event: Message | CallbackQuery, db: Database) -> None:
-    """Generate and send a CSV file of all logged expenses."""
-    user_id = event.from_user.id
-    now = get_now()
-
-    expenses = await db.get_all_expenses(user_id)
-    if not expenses:
-        msg_text = "ℹ️ No expenses found in the database to export."
+async def _send_ledger_csv(
+    event: Message | CallbackQuery,
+    entries: list[dict[str, Any]],
+    label_col: str,
+    label_header: str,
+    filename_prefix: str,
+    export_title: str,
+    empty_label: str,
+) -> None:
+    """Shared CSV export helper for expenses and incomes."""
+    if not entries:
         if isinstance(event, CallbackQuery):
-            await event.answer("No expenses found.", show_alert=True)
+            await event.answer(f"No {empty_label} found.", show_alert=True)
         else:
-            await event.answer(msg_text)
+            await event.answer(f"ℹ️ No {empty_label} found in the database to export.")
         return
 
-    # Build CSV in memory
+    now = get_now()
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["ID", "Timestamp (Asia/Tashkent)", "Amount (UZS)", "Category"])
+    writer.writerow(["ID", "Timestamp (Asia/Tashkent)", "Amount (UZS)", label_header])
 
     total_amount = 0
-    for exp in expenses:
+    for entry in entries:
         writer.writerow([
-            exp["id"],
-            exp["created_at"],
-            exp["amount"],
-            exp["category"],
+            entry["id"],
+            entry["created_at"],
+            entry["amount"],
+            entry[label_col],
         ])
-        total_amount += exp["amount"]
+        total_amount += entry["amount"]
 
-    # Summary row at bottom
     writer.writerow([])
     writer.writerow(["TOTAL", "", total_amount, ""])
 
     csv_bytes = output.getvalue().encode("utf-8-sig")
-    filename = f"expenses_export_{now.strftime('%Y%m%d_%H%M%S')}.csv"
+    filename = f"{filename_prefix}_{now.strftime('%Y%m%d_%H%M%S')}.csv"
     input_file = BufferedInputFile(csv_bytes, filename=filename)
 
     caption = (
-        f"📁 <b>Expenses Export</b>\n"
-        f"• Total Entries: {len(expenses)}\n"
+        f"📁 <b>{export_title}</b>\n"
+        f"• Total Entries: {len(entries)}\n"
         f"• Grand Total: <b>{format_currency(total_amount)}</b>\n"
         f"• Generated: {format_dt(now)} (Asia/Tashkent)"
     )
@@ -417,6 +493,152 @@ async def handle_export_csv(event: Message | CallbackQuery, db: Database) -> Non
             caption=caption,
             parse_mode="HTML",
         )
+
+
+@router.message(Command("export"))
+@router.callback_query(F.data == "export_expenses_csv")
+async def handle_export_csv(event: Message | CallbackQuery, db: Database) -> None:
+    """Generate and send a CSV file of all logged expenses."""
+    expenses = await db.get_all_expenses(event.from_user.id)
+    await _send_ledger_csv(
+        event=event,
+        entries=expenses,
+        label_col="category",
+        label_header="Category",
+        filename_prefix="expenses_export",
+        export_title="Expenses Export",
+        empty_label="expenses",
+    )
+
+
+@router.message(Command("export_incomes"))
+@router.callback_query(F.data == "export_incomes_csv")
+async def handle_export_incomes_csv(event: Message | CallbackQuery, db: Database) -> None:
+    """Generate and send a CSV file of all logged incomes."""
+    incomes = await db.get_all_incomes(event.from_user.id)
+    await _send_ledger_csv(
+        event=event,
+        entries=incomes,
+        label_col="source",
+        label_header="Source",
+        filename_prefix="incomes_export",
+        export_title="Incomes Export",
+        empty_label="incomes",
+    )
+
+
+# =============================================================================
+# Income Tracking: Menu, Filter, Undo & Natural '+ amount source' Logging
+# =============================================================================
+
+@router.message(Command("incomes"))
+@router.message(F.text.func(lambda t: t and t.strip().lower() in ("💵 incomes", "incomes", "income", "my income", "all incomes", "show incomes", "view incomes")))
+async def show_incomes_menu(message: Message) -> None:
+    """Presents the income reports menu with filter options."""
+    text = (
+        "💵 <b>Incomes Dashboard & Reports</b>\n\n"
+        "Tip: Send <code>+ 500000 salary</code> or <code>+150k freelance</code> anytime to log income.\n"
+        "Choose a time period to view the breakdown or export to CSV:"
+    )
+    await message.answer(
+        text,
+        reply_markup=get_incomes_menu_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("filter_inc:"))
+async def handle_income_filter_callback(callback: CallbackQuery, db: Database) -> None:
+    """Handles income filter button clicks: today, week, month, 2months."""
+    period = callback.data.split(":")[1]
+    report_text = await get_income_period_report_text(db, callback.from_user.id, period)
+    if callback.message:
+        await callback.message.edit_text(
+            report_text,
+            reply_markup=get_incomes_menu_keyboard(),
+            parse_mode="HTML",
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("del_inc:"))
+async def handle_undo_income(callback: CallbackQuery, db: Database) -> None:
+    """Handles the ❌ Undo / Delete inline button for an income entry."""
+    parts = callback.data.split(":")
+    if len(parts) != 2 or not parts[1].isdigit():
+        await callback.answer("Invalid request.", show_alert=True)
+        return
+
+    income_id = int(parts[1])
+    user_id = callback.from_user.id
+
+    inc = await db.get_income_by_id(income_id)
+    if not inc or inc.get("user_id") != user_id:
+        await callback.answer("⚠️ Income already deleted or not found.", show_alert=True)
+        if callback.message:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        return
+
+    deleted = await db.delete_income(income_id, user_id)
+    if deleted:
+        today_str = get_today_str()
+        new_today_income = await db.get_incomes_sum_for_date(user_id, today_str)
+        confirm_msg = (
+            f"🗑️ <b>Income Undone & Deleted!</b>\n\n"
+            f"Removed: <b>+{format_currency(inc['amount'])}</b> ({inc['source']})\n"
+            f"Today's New Income: <b>{format_currency(new_today_income)}</b>"
+        )
+        if callback.message:
+            await callback.message.edit_text(confirm_msg, parse_mode="HTML")
+        await callback.answer("Income deleted.")
+    else:
+        await callback.answer("Could not delete income.", show_alert=True)
+
+
+@router.message(StateFilter(None), F.text.func(is_income_message))
+async def handle_natural_income_logging(message: Message, db: Database) -> None:
+    """
+    Catches natural text messages starting with '+' and an amount when not in an FSM state.
+    Logs income and replies with today's/month's income summary + undo button.
+    """
+    parsed = parse_income_text(message.text or "")
+    if not parsed:
+        return
+
+    amount, source = parsed
+    user_id = message.from_user.id
+    now = get_now()
+    created_at = format_dt(now)
+    today_str = get_today_str()
+
+    income_id = await db.add_income(
+        user_id=user_id,
+        amount=amount,
+        source=source,
+        created_at=created_at,
+    )
+
+    today_income = await db.get_incomes_sum_for_date(user_id, today_str)
+    month_start = now.strftime("%Y-%m-01 00:00:00")
+    today_end = f"{today_str} 23:59:59"
+    month_income = await db.get_incomes_sum_by_period(user_id, month_start, today_end)
+    month_expenses = await db.get_expenses_sum_by_period(user_id, month_start, today_end)
+    net_balance = month_income - month_expenses
+    net_sign = "+" if net_balance >= 0 else "-"
+
+    reply_text = "\n".join([
+        "✅ <b>Income Logged!</b>",
+        f"💵 Amount: <b>+{format_currency(amount)}</b>",
+        f"🏷️ Source: <b>{source}</b>",
+        f"📈 Today's Income: <b>{format_currency(today_income)}</b>",
+        f"📆 This Month's Income: <b>{format_currency(month_income)}</b>",
+        f"💰 Monthly Net Balance: <b>{net_sign}{format_currency(abs(net_balance))}</b>",
+    ])
+    await message.answer(
+        reply_text,
+        reply_markup=get_income_undo_keyboard(income_id),
+        parse_mode="HTML",
+    )
 
 
 # =============================================================================

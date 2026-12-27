@@ -26,6 +26,7 @@ def get_main_reply_keyboard() -> ReplyKeyboardMarkup:
     )
     builder.row(
         KeyboardButton(text="🎞️ Memories"),
+        KeyboardButton(text="💵 Incomes"),
     )
     return builder.as_markup(resize_keyboard=True)
 
@@ -40,21 +41,41 @@ def get_expense_undo_keyboard(expense_id: int) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def get_expenses_menu_keyboard() -> InlineKeyboardMarkup:
-    """Inline keyboard for expense report filtering and CSV export."""
+def get_income_undo_keyboard(income_id: int) -> InlineKeyboardMarkup:
+    """Inline button to undo/delete a newly logged income."""
     builder = InlineKeyboardBuilder()
-    builder.row(
-        InlineKeyboardButton(text="📅 Today", callback_data="filter_exp:today"),
-        InlineKeyboardButton(text="🗓️ This Week", callback_data="filter_exp:week"),
-    )
-    builder.row(
-        InlineKeyboardButton(text="📆 This Month", callback_data="filter_exp:month"),
-        InlineKeyboardButton(text="📊 Last 2 Months", callback_data="filter_exp:2months"),
-    )
-    builder.row(
-        InlineKeyboardButton(text="📥 Export Full CSV", callback_data="export_expenses_csv"),
+    builder.button(
+        text="❌ Undo / Delete",
+        callback_data=f"del_inc:{income_id}",
     )
     return builder.as_markup()
+
+
+def _build_period_menu_keyboard(filter_prefix: str, export_callback: str) -> InlineKeyboardMarkup:
+    """Build an inline keyboard for period filtering and CSV export."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="📅 Today", callback_data=f"{filter_prefix}:today"),
+        InlineKeyboardButton(text="🗓️ This Week", callback_data=f"{filter_prefix}:week"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="📆 This Month", callback_data=f"{filter_prefix}:month"),
+        InlineKeyboardButton(text="📊 Last 2 Months", callback_data=f"{filter_prefix}:2months"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="📥 Export Full CSV", callback_data=export_callback),
+    )
+    return builder.as_markup()
+
+
+def get_expenses_menu_keyboard() -> InlineKeyboardMarkup:
+    """Inline keyboard for expense report filtering and CSV export."""
+    return _build_period_menu_keyboard("filter_exp", "export_expenses_csv")
+
+
+def get_incomes_menu_keyboard() -> InlineKeyboardMarkup:
+    """Inline keyboard for income report filtering and CSV export."""
+    return _build_period_menu_keyboard("filter_inc", "export_incomes_csv")
 
 
 def get_night_plan_prompt_keyboard() -> InlineKeyboardMarkup:

@@ -77,7 +77,14 @@ from config import (
     get_tomorrow_str,
     get_yesterday_str,
 )
-from handlers.expenses import parse_expense_text, format_report_message, is_expense_message
+from handlers.expenses import (
+    parse_expense_text,
+    parse_income_text,
+    format_report_message,
+    format_income_report_message,
+    is_expense_message,
+    is_income_message,
+)
 from handlers.planner import parse_relative_time, parse_remind_command, is_natural_todo_add
 
 
@@ -125,7 +132,28 @@ class TestParsers(unittest.TestCase):
         self.assertFalse(is_expense_message("today"))
         self.assertFalse(is_expense_message("/expenses"))
         self.assertFalse(is_expense_message("📅 My Planner"))
+        self.assertFalse(is_expense_message("+500000 salary"))
         self.assertFalse(is_expense_message(None))
+
+    def test_parse_income_text(self):
+        self.assertEqual(parse_income_text("+500000 salary"), (500000, "salary"))
+        self.assertEqual(parse_income_text("+ 150k freelance"), (150000, "freelance"))
+        self.assertEqual(parse_income_text("+12.5к bonus"), (12500, "bonus"))
+        self.assertEqual(parse_income_text("+ 1 000 000 project"), (1000000, "project"))
+        self.assertEqual(parse_income_text("+500k"), (500000, "General"))
+
+        self.assertIsNone(parse_income_text("500000 salary"))
+        self.assertIsNone(parse_income_text("+0 bad"))
+        self.assertIsNone(parse_income_text("+"))
+        self.assertIsNone(parse_income_text("➕ Quick Todo"))
+        self.assertIsNone(parse_income_text(""))
+
+    def test_is_income_message(self):
+        self.assertTrue(is_income_message("+500000 salary"))
+        self.assertTrue(is_income_message("+ 12k gift"))
+        self.assertFalse(is_income_message("500000 salary"))
+        self.assertFalse(is_income_message("➕ Quick Todo"))
+        self.assertFalse(is_income_message(None))
 
     def test_is_natural_todo_add(self):
         self.assertTrue(is_natural_todo_add("todo Buy groceries"))

@@ -33,6 +33,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         f"Daily Spending Limit: <b>{format_currency(settings.DAILY_BUDGET_LIMIT)}</b>\n\n"
         "<b>⚡ Quick Features:</b>\n"
         "• <b>Quick Expense:</b> Just send <code>45000 lunch</code> or <code>12k taxi</code>\n"
+        "• <b>Quick Income:</b> Just send <code>+500000 salary</code> or <code>+ 150k freelance</code>\n"
         "• <b>Quick To-Do:</b> Use <code>/todo Buy groceries</code>\n"
         "• <b>Timed Reminder:</b> <code>/remind 18:30 Call client</code> or <code>/in 45m Check oven</code>\n"
         "• <b>Evening Loop:</b> Prompted every evening at <b>21:00</b> for tomorrow's plan\n"
@@ -61,6 +62,10 @@ async def cmd_help(message: Message) -> None:
         "• /spent YYYY-MM-DD — View breakdown for a specific date\n"
         "• /spent YYYY-MM-DD YYYY-MM-DD — Breakdown for a date range\n"
         "• /export — Download full expenses history as a .CSV file\n\n"
+        "<b>💵 Income Tracker:</b>\n"
+        "• <code>+500000 salary</code> or <code>+ 150k freelance</code> — Log income & where you earned it\n"
+        "• /incomes — View interactive income filter menu & breakdown\n"
+        "• /export_incomes — Download full incomes history as a .CSV file\n\n"
         "<b>📅 Daily Planner & Reminders:</b>\n"
         "• /plan — View Today & Tomorrow's interactive task dashboard\n"
         "• /plan_tomorrow — Start writing your plan for tomorrow\n"
@@ -109,8 +114,9 @@ async def handle_todays_summary(message: Message, db: Database) -> None:
     today_str = get_today_str()
     now = get_now()
 
-    # Expenses summary
+    # Expenses & Incomes summary
     today_spent = await db.get_expenses_sum_for_date(user_id, today_str)
+    today_earned = await db.get_incomes_sum_for_date(user_id, today_str)
     limit = settings.DAILY_BUDGET_LIMIT
 
     # Tasks summary
@@ -129,6 +135,8 @@ async def handle_todays_summary(message: Message, db: Database) -> None:
     lines = [
         f"📊 <b>Today's Summary — {today_str}</b>",
         f"🕒 Current Time: <b>{now.strftime('%H:%M:%S')}</b> (Asia/Tashkent)\n",
+        "<b>💵 Income:</b>",
+        f"• Earned Today: <b>+{format_currency(today_earned)}</b>\n",
         "<b>💸 Spending:</b>",
         f"• Spent Today: <b>{format_currency(today_spent)}</b>",
     ]
