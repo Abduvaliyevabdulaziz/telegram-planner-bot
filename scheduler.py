@@ -26,6 +26,7 @@ from keyboards import (
     get_morning_briefing_keyboard,
     get_reminder_alert_keyboard,
 )
+from wishes import get_daily_wish
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +38,13 @@ logger = logging.getLogger(__name__)
 async def send_nightly_plan_prompt(bot: Bot, admin_user_id: int) -> None:
     """
     21:00 (9:00 PM Tashkent time) automated prompt.
-    Prompts the user to write their plan and main goals for tomorrow.
+    Sends a fresh evening wish/motivation and prompts the user to plan tomorrow.
     """
     logger.info("Executing 21:00 Nightly Planning Prompt job...")
+    night_wish = get_daily_wish("night")
     text = (
         "🌙 <b>Good evening! Time to plan tomorrow.</b>\n\n"
+        f"✨ <b>Evening Wish:</b> <i>{night_wish}</i>\n\n"
         "What are your main tasks and goals for tomorrow?\n"
         "Tap the button below to start entering your tasks."
     )
@@ -78,10 +81,13 @@ async def send_morning_briefing(bot: Bot, db: Database, admin_user_id: int) -> N
         # 3. Fetch Yesterday's Spending
         yesterday_spent = await db.get_expenses_sum_for_date(admin_user_id, yesterday_str)
 
+        morning_wish = get_daily_wish("morning")
+
         # Build message
         lines = [
-            f"🌅 <b>Good Morning! Daily Briefing</b>",
+            "🌅 <b>Good Morning! Daily Briefing</b>",
             f"📅 <i>{today_str} (Asia/Tashkent)</i>\n",
+            f"✨ <b>Morning Wish:</b> <i>{morning_wish}</i>\n",
             "📋 <b>Today's Plan:</b>",
         ]
 

@@ -17,6 +17,7 @@ from config import (
 )
 from database import Database
 from keyboards import get_main_reply_keyboard
+from wishes import get_random_wish
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +75,9 @@ async def cmd_help(message: Message) -> None:
         "• /remind [YYYY-MM-DD HH:MM] [text] — Specific date alert\n"
         "• /in [duration] [text] — Relative timer (e.g. <code>/in 45m Check oven</code>, <code>/in 2h Gym</code>)\n\n"
         "<b>🔄 Automated Daily Loop:</b>\n"
-        "• <b>21:00 Tashkent:</b> Prompts you to plan tomorrow's tasks\n"
-        "• <b>09:00 Tashkent:</b> Sends your morning briefing with tasks & yesterday's spending\n\n"
+        "• <b>21:00 Tashkent:</b> Sends a fresh evening wish & prompts you to plan tomorrow's tasks\n"
+        "• <b>09:00 Tashkent:</b> Sends a fresh morning wish, your daily tasks & yesterday's spending\n"
+        "• /wish — Get an instant motivational wish anytime to boost your mood\n\n"
         "<b>🎞️ Memories Vault:</b>\n"
         "• /memories (or tap <b>🎞️ Memories</b>) — Browse your saved trips & event titles (e.g. Dubai, Turkey)\n"
         "• Send any video or photo directly to save it with a title and description\n\n"
@@ -84,6 +86,20 @@ async def cmd_help(message: Message) -> None:
     )
     await message.answer(
         help_text,
+        reply_markup=get_main_reply_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("wish"))
+async def cmd_wish(message: Message) -> None:
+    """Send an instant motivational wish to boost the user's mood."""
+    hour = get_now().hour
+    period = "morning" if 5 <= hour < 17 else "night"
+    wish = get_random_wish(period)
+    icon = "🌅" if period == "morning" else "🌙"
+    await message.answer(
+        f"{icon} ✨ <b>Daily Motivation:</b>\n\n<i>{wish}</i>",
         reply_markup=get_main_reply_keyboard(),
         parse_mode="HTML",
     )

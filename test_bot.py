@@ -434,5 +434,32 @@ class TestSecurityMiddleware(unittest.IsolatedAsyncioTestCase):
         event_mock.answer.assert_awaited_once()
 
 
+class TestDailyWishes(unittest.TestCase):
+    def test_morning_and_night_wishes_non_repeating_cycle(self):
+        from datetime import date
+        from wishes import MORNING_WISHES, NIGHT_WISHES, get_daily_wish, get_random_wish
+
+        start_day = date(2026, 12, 29)
+
+        morning_seen = [
+            get_daily_wish("morning", start_day + timedelta(days=i))
+            for i in range(len(MORNING_WISHES))
+        ]
+        night_seen = [
+            get_daily_wish("night", start_day + timedelta(days=i))
+            for i in range(len(NIGHT_WISHES))
+        ]
+
+        self.assertEqual(len(set(morning_seen)), len(MORNING_WISHES))
+        self.assertEqual(len(set(night_seen)), len(NIGHT_WISHES))
+        self.assertTrue(all(isinstance(w, str) and len(w) > 10 for w in morning_seen))
+        self.assertTrue(all(isinstance(w, str) and len(w) > 10 for w in night_seen))
+        self.assertTrue(set(morning_seen).isdisjoint(set(night_seen)))
+
+        self.assertIn(get_random_wish("morning"), MORNING_WISHES)
+        self.assertIn(get_random_wish("night"), NIGHT_WISHES)
+        self.assertIn(get_random_wish(), MORNING_WISHES + NIGHT_WISHES)
+
+
 if __name__ == "__main__":
     unittest.main()
